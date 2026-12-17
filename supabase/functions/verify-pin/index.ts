@@ -65,12 +65,28 @@ Deno.serve(async (req: Request) => {
     }
 
     // ── Verificar que el evento coincide ─────────────────
-    const { data: event, error: eventErr } = await supabase
-      .from("events")
-      .select("id, drawn")
-      .eq("code", eventCode.toUpperCase())
-      .eq("id", participant.event_id)
-      .maybeSingle();
+    // require_pin_change: si la migración 005 aún no corrió, se asume true (comportamiento original)
+    let event: { id: string; drawn: boolean; require_pin_change?: boolean } | null = null;
+    let eventErr: unknown = null;
+    {
+      const r1 = await supabase
+        .from("events")
+        .select("id, drawn, require_pin_change")
+        .eq("code", eventCode.toUpperCase())
+        .eq("id", participant.event_id)
+        .maybeSingle();
+      if (r1.error && r1.error.message?.includes("require_pin_change")) {
+        const r2 = await supabase
+          .from("events")
+          .select("id, drawn")
+          .eq("code", eventCode.toUpperCase())
+          .eq("id", participant.event_id)
+          .maybeSingle();
+        event = r2.data; eventErr = r2.error;
+      } else {
+        event = r1.data; eventErr = r1.error;
+      }
+    }
 
     if (eventErr || !event) {
       return err(404, "Evento no encontrado");
@@ -156,7 +172,7 @@ Deno.serve(async (req: Request) => {
     const assigneeName = new TextDecoder().decode(decrypted);
 
     // ── Si el PIN nunca fue cambiado, pedir cambio antes de revelar ─
-    if (!participant.pin_changed) {
+    if (!participant.pin_changed && event.require_pin_change !== false) {
       return new Response(
         JSON.stringify({ ok: true, needs_pin_change: true }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }

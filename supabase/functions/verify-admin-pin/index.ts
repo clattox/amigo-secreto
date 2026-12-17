@@ -33,7 +33,7 @@ serve(async (req) => {
     }
 
     // Acciones autenticadas (verifican admin PIN internamente)
-    if (action === 'list_participants' || action === 'reset_participant_pin') {
+    if (action === 'list_participants' || action === 'reset_participant_pin' || action === 'set_require_pin_change') {
       const { participantId } = body
       if (action === 'reset_participant_pin' && !participantId) return new Response(
         JSON.stringify({ ok: false, error: 'Falta participantId' }),
@@ -63,6 +63,30 @@ serve(async (req) => {
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
 
+      // ── set_require_pin_change ─────────────────────────
+      if (action === 'set_require_pin_change') {
+        const { value } = body
+        if (typeof value !== 'boolean') return new Response(
+          JSON.stringify({ ok: false, error: 'Valor inválido' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+        const { error: setErr } = await supabase
+          .from('events')
+          .update({ require_pin_change: value })
+          .eq('id', event.id)
+        if (setErr) {
+          const missing = setErr.message?.includes('require_pin_change')
+          return new Response(
+            JSON.stringify({ ok: false, error: missing ? 'Falta aplicar la migración 005 en Supabase' : 'No se pudo guardar' }),
+            { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          )
+        }
+        return new Response(
+          JSON.stringify({ ok: true, require_pin_change: value }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
       // ── list_participants ──────────────────────────────
       if (action === 'list_participants') {
         const { data: participants, error: listErr } = await supabase
@@ -73,8 +97,16 @@ serve(async (req) => {
 
         if (listErr) throw listErr
 
+        // Opción del evento (true por defecto si la migración 005 aún no corrió)
+        const { data: opt } = await supabase
+          .from('events')
+          .select('require_pin_change')
+          .eq('id', event.id)
+          .maybeSingle()
+        const requirePinChange = opt?.require_pin_change !== false
+
         return new Response(
-          JSON.stringify({ ok: true, participants }),
+          JSON.stringify({ ok: true, participants, require_pin_change: requirePinChange }),
           { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
